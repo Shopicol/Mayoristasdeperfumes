@@ -726,15 +726,25 @@
   })();
   const packPool = () => PRODUCTS.filter(p => p.category !== "Cajas / Combos" && !p.special && isEffectivelyAvailable(p) && pBase(p) > 0);
   function packSuggestions() {
+    // Cambian solos cada día (hora de Venezuela) y salen de TODOS los perfumes disponibles.
+    // Todos los clientes ven los mismos packs ese día; al día siguiente se arman otros.
     const pool = packPool();
-    const byCat = c => pool.filter(p => p.category === c);
-    const pick = (list, n) => [...list.filter(p => p.featured), ...list.filter(p => !p.featured)].slice(0, n);
+    const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Caracas" });
+    let seed = 0; for (const ch of day) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const shuffle = list => { const a = list.slice().sort((x, y) => String(x.id).localeCompare(String(y.id))); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const used = new Set();
+    const take = (list, n) => { const out = []; for (const p of list) { if (out.length === n) break; if (!used.has(String(p.id))) { used.add(String(p.id)); out.push(p); } } return out; };
+    const dama = shuffle(pool.filter(p => p.category === "Perfumes Femeninos"));
+    const cab = shuffle(pool.filter(p => p.category === "Perfumes Masculinos"));
+    const uni = shuffle(pool.filter(p => p.category === "Unisex"));
     const out = [];
-    const dama = pick(byCat("Perfumes Femeninos"), 3), cab = pick(byCat("Perfumes Masculinos"), 3);
-    if (dama.length === 3) out.push({ title: "💖 Trío para ella", ps: dama });
-    if (cab.length === 3) out.push({ title: "🖤 Trío para él", ps: cab });
-    const mix = [pick(byCat("Perfumes Femeninos"), 4)[3], pick(byCat("Perfumes Masculinos"), 4)[3], pick(byCat("Unisex"), 1)[0] || pick(byCat("Perfumes Femeninos"), 5)[4]].filter(Boolean);
-    if (mix.length === 3) out.push({ title: "✨ Trío mixto", ps: mix });
+    const d = take(dama, 3); if (d.length === 3) out.push({ title: "💖 Trío para ella", ps: d });
+    const c = take(cab, 3); if (c.length === 3) out.push({ title: "🖤 Trío para él", ps: c });
+    const m = [...take(dama, 1), ...take(cab, 1)];
+    const u = uni.find(p => !used.has(String(p.id)));
+    if (u) { used.add(String(u.id)); m.push(u); } else m.push(...take(shuffle(pool), 1));
+    if (m.length === 3) out.push({ title: "✨ Trío mixto", ps: m });
     return out;
   }
   function paintPackCta() {
@@ -800,7 +810,7 @@
   }
   function packRenderList() {
     const ov = packEnsureOv(), q = normalize(packUI.q || "");
-    const list = packPool().filter(p => (packUI.cat === "Todas" || p.category === packUI.cat) && (!q || normalize(`${p.name} ${p.brand || ""} ${p.ref || ""}`).includes(q))).slice(0, 120);
+    const list = packPool().filter(p => (packUI.cat === "Todas" || p.category === packUI.cat) && (!q || normalize(`${p.name} ${p.brand || ""} ${p.ref || ""}`).includes(q)));
     ov.querySelector("#packList").innerHTML = list.length ? list.map(p => `<button type="button" class="pack-opt" data-pack-pick="${p.id}"><img src="${p.image || ""}" alt="" loading="lazy"><span>${esc(p.name)}</span><b>${money(packUnitPrice(p))}</b></button>`).join("")
       : `<p style="grid-column:1/-1;color:#666">No encontramos perfumes con esa búsqueda.</p>`;
   }
