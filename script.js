@@ -182,7 +182,7 @@
 
   function updateCartBadge() {
     const cart = loadCart();
-    const count = Object.values(cart).reduce((a, b) => a + b, 0);
+    const count = Object.values(cart).reduce((a, b) => a + b, 0) + packsQty();
     el.cartBadge.hidden = count === 0;
     el.cartBadge.textContent = count;
   }
@@ -195,7 +195,53 @@
       if (!p) return sum;
       const price = p.offer || p.mayor || 0;
       return sum + qty * price;
-    }, 0);
+    }, 0) + packsTotal();
+  }
+
+  /* ---------------------------------------------------------------
+     PACKS DETAL DE 3: el cliente elige 3 perfumes (o toma un pack sugerido) y paga
+     cada uno a su precio mayor + el % de Ajustes (20 por defecto). Sin mínimo.
+     Se guardan aparte del carrito (mpv_packs_v1). La base de datos recalcula el precio.
+     --------------------------------------------------------------- */
+  const PACKS_KEY = "mpv_packs_v1";
+  function loadPacks() { try { const a = JSON.parse(localStorage.getItem(PACKS_KEY)); return Array.isArray(a) ? a.filter(x => x && Array.isArray(x.ids) && x.ids.length === 3 && x.qty > 0) : []; } catch (e) { return []; } }
+  function savePacks(a) { try { localStorage.setItem(PACKS_KEY, JSON.stringify(a || [])); } catch (e) {} }
+  function packsOn() { return !!(siteSettings && siteSettings.pack3_enabled === true) && !!packProduct(); }
+  function packProduct() { return ALL_PRODUCTS.find(p => p.special === "pack3") || null; }
+  function packMarkup() { const n = Number(siteSettings && siteSettings.pack3_markup); return n >= 0 ? n : 20; }
+  function pBase(p) { return Number(p && p.offer) > 0 ? Number(p.offer) : Number(p && p.mayor) || 0; }
+  function packUnitPrice(p) { return Math.round(pBase(p) * (1 + packMarkup() / 100) * 100) / 100; }
+  function packItems(pk) { return pk.ids.map(id => findAnyProduct(id)); }
+  function packPrice(pk) { return Math.round(packItems(pk).reduce((s, p) => s + (p ? packUnitPrice(p) : 0), 0) * 100) / 100; }
+  function packsTotal() { return loadPacks().reduce((s, pk) => s + packPrice(pk) * pk.qty, 0); }
+  function packsQty() { return loadPacks().reduce((s, pk) => s + pk.qty, 0); }
+  function packIsOut(pk) { return packItems(pk).some(p => !p || !isEffectivelyAvailable(p)); }
+  function packsOutCount() { return loadPacks().filter(packIsOut).length; }
+  function addPack(ids) {
+    const key = ids.map(String).sort().join("-");
+    const a = loadPacks(), ex = a.find(pk => pk.ids.map(String).sort().join("-") === key);
+    if (ex) ex.qty += 1; else a.push({ ids: ids.map(String), qty: 1 });
+    savePacks(a); updateCartBadge();
+  }
+  function packsCartHtml() {
+    return loadPacks().map((pk, i) => {
+      const ps = packItems(pk), out = packIsOut(pk);
+      return `
+        <div class="cart-line pack-line${out ? " is-out" : ""}">
+          <div class="pack-thumbs">${ps.map(p => `<img src="${p ? (p.image || "") : ""}" alt="">`).join("")}</div>
+          <div style="flex:1">
+            <p class="cart-line-name">🎁 Pack detal de 3</p>
+            <p class="pack-names">${ps.map(p => p ? esc(p.name) : "(ya no existe)").join(" · ")}</p>
+            <p class="cart-line-price">${money(packPrice(pk))} × ${pk.qty}</p>
+            ${out ? `<p class="cart-out-msg">⚠ Un perfume de este pack se agotó. Quita el pack y arma otro.</p>` : ""}
+          </div>
+          <div class="qty-stepper">
+            <button type="button" data-pack-minus="${i}">−</button>
+            <span>${pk.qty}</span>
+            <button type="button" data-pack-plus="${i}"${out ? " disabled" : ""}>+</button>
+          </div>
+        </div>`;
+    }).join("");
   }
 
   /* ---------------------------------------------------------------
@@ -213,7 +259,7 @@
     inactivo: "Ese código ya no está activo.",
     aun_no: "Ese código todavía no está vigente.",
     vencido: "Este código venció.",
-    black_friday: "Los códigos no se pueden usar durante el Black Friday (ya tienes el mínimo reducido).",
+    black_friday: "Los códigos no se pueden usar mientras está activa la promoción de mínimo reducido.",
     usado: "Ya usaste este código con esta cédula. Es de un solo uso por cliente.",
     sin_cedula: "Escribe primero tu cédula para usar el código."
   };
@@ -298,7 +344,7 @@
     const pooled = pooledQty();
     return pooled > 0 && pooled < WHOLESALE_MIN_TOTAL ? WHOLESALE_MIN_TOTAL - pooled : 0;
   }
-  function cumpleMinimo() { return Object.keys(loadCart()).length > 0 && minimoFaltante() === 0; }
+  function cumpleMinimo() { return (Object.keys(loadCart()).length > 0 || loadPacks().length > 0) && minimoFaltante() === 0; }
 
   // Busca el producto aunque ya no se vea en el catálogo (porque se agotó)
   function findAnyProduct(id) {
@@ -349,7 +395,7 @@
     { const c0 = loadCart(); let dirty = false; Object.keys(c0).forEach(id => { if (ALL_PRODUCTS.length && !findAnyProduct(id)) { delete c0[id]; dirty = true; } }); if (dirty) { saveCart(c0); updateCartBadge(); } }   // productos que ya no existen
     const cart = loadCart();
     const entries = Object.entries(cart);
-    if (!entries.length) {
+    if (!entries.length && !loadPacks().length) {
       el.cartItems.innerHTML = "";
       el.cartEmpty.hidden = false;
       el.cartFooter.hidden = true;
@@ -359,7 +405,7 @@
     el.cartEmpty.hidden = true;
     el.cartFooter.hidden = false;
 
-    el.cartItems.innerHTML = entries.map(([key, qty]) => {
+    el.cartItems.innerHTML = packsCartHtml() + entries.map(([key, qty]) => {
       const { id } = parseCartKey(key);
       const p = findAnyProduct(id);
       if (!p) return "";
@@ -389,7 +435,7 @@
     el.cartMinProgress.hidden = false;
     if (pooled === 0) {
       el.cartMinProgress.className = "cart-min-progress ok";
-      el.cartMinProgress.textContent = "✓ Las cajas se venden por unidad: no hay mínimo";
+      el.cartMinProgress.textContent = loadPacks().length && !Object.keys(cart).length ? "✓ Los packs de 3 son al detal: no hay mínimo" : "✓ Las cajas y los packs se venden por unidad: no hay mínimo";
     } else if (pooled >= WHOLESALE_MIN_TOTAL) {
       el.cartMinProgress.className = "cart-min-progress ok";
       el.cartMinProgress.textContent = `✓ Mínimo completo (${pooled} perfumes)`;
@@ -399,7 +445,7 @@
     }
 
     el.cartTotal.textContent = money(cartTotal());
-    const outN = cartOutIds().length;
+    const outN = cartOutIds().length + packsOutCount();
     const faltan = minimoFaltante();                                   // sin el mínimo no se puede continuar ni se ven los datos de pago
     el.checkoutBtn.disabled = faltan > 0 || outN > 0;
     if (outN > 0) el.checkoutBtn.textContent = "Cambia o quita los agotados para continuar";
@@ -407,6 +453,12 @@
   }
 
   el.cartItems.addEventListener("click", e => {
+    const pm = e.target.closest("[data-pack-minus]"), pp = e.target.closest("[data-pack-plus]");
+    if (pm || pp) {
+      const a = loadPacks(), i = parseInt((pm || pp).dataset[pm ? "packMinus" : "packPlus"], 10);
+      if (a[i]) { a[i].qty += pm ? -1 : 1; if (a[i].qty <= 0) a.splice(i, 1); savePacks(a); updateCartBadge(); renderCartPanel(); }
+      return;
+    }
     const minusId = e.target.closest("[data-cart-minus]")?.dataset.cartMinus;
     const plusId = e.target.closest("[data-cart-plus]")?.dataset.cartPlus;
     const cart = loadCart();
@@ -629,6 +681,137 @@
   // Link directo para redes/WhatsApp: tutienda.com/#armar-caja abre el armador
   window.addEventListener("load", () => { if (/armar-caja/i.test(location.hash)) setTimeout(boxOpen, 1200); });
   window.__mpvBox = { buildCustomBox, BOX_BUDGETS, BOX_PREFS, setProducts: p => { PRODUCTS = p; } };
+
+  /* ---------------------------------------------------------------
+     PACKS DETAL DE 3 — sección en la portada, packs sugeridos y armador
+     --------------------------------------------------------------- */
+  const packUI = { sec: null, ov: null, sel: [], q: "", cat: "Todas" };
+  (function packStyles() {
+    const st = document.createElement("style");
+    st.textContent = `
+      .pack-cta{ max-width:1280px; margin:18px auto 0; padding:22px 26px; border-radius:14px; background:linear-gradient(135deg,#FFF8EC,#F6E7CC); border:1px solid #E6CF9C; }
+      .pack-cta-head{ display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+      .pack-cta-kicker{ display:inline-block; background:#141008; color:#F2CF6B; font-weight:800; font-size:11px; letter-spacing:.12em; padding:4px 10px; border-radius:999px; }
+      .pack-cta h2{ margin:8px 0 4px; font-size:26px; }
+      .pack-cta p.pack-sub{ margin:0; color:#5B4A30; font-size:14.5px; }
+      .pack-sugs{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin-top:16px; }
+      .pack-card{ background:#fff; border:1px solid #EADBB8; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+      .pack-card h3{ margin:0; font-size:15px; }
+      .pack-thumbs{ display:flex; gap:6px; } .pack-thumbs img{ width:33%; aspect-ratio:1/1; object-fit:cover; border-radius:8px; background:#f4efe6; }
+      .pack-line .pack-thumbs{ width:84px; flex-shrink:0; gap:3px; } .pack-line .pack-thumbs img{ width:26px; height:40px; aspect-ratio:auto; border-radius:4px; }
+      .pack-names{ font-size:12px; color:#6B5B42; margin:2px 0; line-height:1.35; }
+      .pack-card .pack-price{ display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-top:auto; }
+      .pack-card .pack-price b{ font-size:18px; }
+      .pack-card button, .pack-cta .pack-open{ border:0; border-radius:10px; background:#141008; color:#F2CF6B; font-weight:800; padding:10px 14px; cursor:pointer; }
+      .pack-ov{ position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:400; display:flex; align-items:center; justify-content:center; padding:10px; }
+      .pack-ov[hidden]{ display:none; }
+      .pack-box{ background:#fff; width:100%; max-width:720px; max-height:94vh; display:flex; flex-direction:column; border-radius:14px; overflow:hidden; }
+      .pack-box-head{ padding:16px 18px 10px; border-bottom:1px solid #eee; }
+      .pack-box-head h3{ margin:0 0 4px; font-size:18px; } .pack-box-head p{ margin:0; font-size:13px; color:#666; }
+      .pack-slots{ display:flex; gap:8px; margin:12px 0 8px; }
+      .pack-slot{ flex:1; border:2px dashed #DCC48A; border-radius:10px; min-height:74px; display:flex; align-items:center; gap:8px; padding:6px; font-size:12px; background:#FFFBF2; cursor:pointer; text-align:left; }
+      .pack-slot.full{ border-style:solid; background:#fff; } .pack-slot img{ width:40px; height:56px; object-fit:cover; border-radius:6px; }
+      .pack-tools{ display:flex; gap:8px; flex-wrap:wrap; } .pack-tools input{ flex:1; min-width:160px; padding:9px 10px; border:1px solid #d6d3c8; border-radius:8px; font:inherit; }
+      .pack-tools button{ border:1px solid #d6d3c8; background:#fff; border-radius:999px; padding:6px 12px; cursor:pointer; font-size:12.5px; } .pack-tools button.on{ background:#141008; color:#F2CF6B; border-color:#141008; }
+      .pack-list{ overflow:auto; padding:10px 18px; display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:10px; flex:1; }
+      .pack-opt{ border:1px solid #eee; border-radius:10px; padding:6px; background:#fff; cursor:pointer; text-align:left; font:inherit; font-size:12px; display:flex; flex-direction:column; gap:4px; }
+      .pack-opt img{ width:100%; aspect-ratio:1/1; object-fit:cover; border-radius:6px; background:#f4efe6; } .pack-opt:hover{ border-color:#C9A54A; }
+      .pack-opt b{ color:#7A5A14; }
+      .pack-box-foot{ padding:12px 18px; border-top:1px solid #eee; display:flex; gap:10px; align-items:center; justify-content:space-between; }
+      .pack-box-foot .go{ border:0; border-radius:10px; background:#141008; color:#F2CF6B; font-weight:800; padding:12px 18px; cursor:pointer; } .pack-box-foot .go:disabled{ opacity:.4; cursor:not-allowed; }
+      .pack-box-foot .cancel{ border:1px solid #d6d3c8; background:#fff; border-radius:10px; padding:11px 14px; cursor:pointer; }
+      @media (max-width:640px){ .pack-cta{ margin:14px 10px 0; padding:16px; } .pack-cta h2{ font-size:21px; } .pack-slot{ font-size:11px; } .pack-slot img{ width:30px; height:44px; } }
+    `;
+    document.head.appendChild(st);
+  })();
+  const packPool = () => PRODUCTS.filter(p => p.category !== "Cajas / Combos" && !p.special && isEffectivelyAvailable(p) && pBase(p) > 0);
+  function packSuggestions() {
+    const pool = packPool();
+    const byCat = c => pool.filter(p => p.category === c);
+    const pick = (list, n) => [...list.filter(p => p.featured), ...list.filter(p => !p.featured)].slice(0, n);
+    const out = [];
+    const dama = pick(byCat("Perfumes Femeninos"), 3), cab = pick(byCat("Perfumes Masculinos"), 3);
+    if (dama.length === 3) out.push({ title: "💖 Trío para ella", ps: dama });
+    if (cab.length === 3) out.push({ title: "🖤 Trío para él", ps: cab });
+    const mix = [pick(byCat("Perfumes Femeninos"), 4)[3], pick(byCat("Perfumes Masculinos"), 4)[3], pick(byCat("Unisex"), 1)[0] || pick(byCat("Perfumes Femeninos"), 5)[4]].filter(Boolean);
+    if (mix.length === 3) out.push({ title: "✨ Trío mixto", ps: mix });
+    return out;
+  }
+  function paintPackCta() {
+    if (!packsOn() || !packPool().length) { if (packUI.sec) packUI.sec.hidden = true; return; }
+    if (!packUI.sec) {
+      packUI.sec = document.createElement("section");
+      packUI.sec.className = "pack-cta"; packUI.sec.id = "packCta"; packUI.sec.setAttribute("aria-label", "Packs de 3 al detal");
+      const anchor = document.getElementById("boxCta") || document.getElementById("productGrid");
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(packUI.sec, anchor.id === "boxCta" ? anchor.nextSibling : anchor); else return;
+      packUI.sec.addEventListener("click", e => {
+        if (e.target.closest(".pack-open")) return packOpen([]);
+        const b = e.target.closest("[data-pack-sug]"); if (!b) return;
+        const ids = b.dataset.packSug.split("-"); addPack(ids); showPackAdded();
+      });
+    }
+    const pct = packMarkup(), sugs = packSuggestions();
+    packUI.sec.hidden = false;
+    packUI.sec.innerHTML = `
+      <div class="pack-cta-head">
+        <div><span class="pack-cta-kicker">AL DETAL · SIN MÍNIMO</span>
+          <h2>🎁 Arma tu pack de 3 perfumes</h2>
+          <p class="pack-sub">Elige 3 fragancias a tu gusto (o toma un pack listo). Ideal para regalar o para probar.</p></div>
+        <button type="button" class="pack-open">Armar mi pack</button>
+      </div>
+      ${sugs.length ? `<div class="pack-sugs">${sugs.map(s => { const ids = s.ps.map(p => p.id).join("-"); const price = s.ps.reduce((t, p) => t + packUnitPrice(p), 0);
+        return `<div class="pack-card"><h3>${s.title}</h3><div class="pack-thumbs">${s.ps.map(p => `<img src="${p.image || ""}" alt="" loading="lazy">`).join("")}</div>
+          <p class="pack-names">${s.ps.map(p => esc(p.name)).join(" · ")}</p>
+          <div class="pack-price"><b>${money(price)}</b><button type="button" data-pack-sug="${ids}">Agregar pack</button></div></div>`; }).join("")}</div>` : ""}`;
+  }
+  function showPackAdded() {
+    if (typeof showToast === "function") { try { showToast("🎁 Pack agregado al carrito"); } catch (e) {} }
+    openCart();
+  }
+  function packEnsureOv() {
+    if (packUI.ov) return packUI.ov;
+    const ov = document.createElement("div"); ov.className = "pack-ov"; ov.hidden = true;
+    ov.innerHTML = `<div class="pack-box" role="dialog" aria-label="Arma tu pack de 3">
+      <div class="pack-box-head"><h3>🎁 Arma tu pack de 3</h3><p>Toca 3 perfumes. Puedes repetir uno si quieres. Toca un espacio para quitarlo.</p>
+        <div class="pack-slots" id="packSlots"></div>
+        <div class="pack-tools"><input type="search" id="packSearch" placeholder="Buscar perfume…">
+          <button type="button" data-pack-cat="Todas" class="on">Todos</button><button type="button" data-pack-cat="Perfumes Femeninos">Dama</button><button type="button" data-pack-cat="Perfumes Masculinos">Caballero</button><button type="button" data-pack-cat="Unisex">Unisex</button></div></div>
+      <div class="pack-list" id="packList"></div>
+      <div class="pack-box-foot"><button type="button" class="cancel" data-pack-close>Cancelar</button><button type="button" class="go" id="packGo" disabled>Agregar pack</button></div></div>`;
+    document.body.appendChild(ov);
+    ov.addEventListener("click", e => {
+      if (e.target === ov || e.target.closest("[data-pack-close]")) { ov.hidden = true; document.body.style.overflow = ""; return; }
+      const c = e.target.closest("[data-pack-cat]"); if (c) { packUI.cat = c.dataset.packCat; ov.querySelectorAll("[data-pack-cat]").forEach(b => b.classList.toggle("on", b === c)); return packRenderList(); }
+      const o = e.target.closest("[data-pack-pick]"); if (o) { if (packUI.sel.length < 3) packUI.sel.push(o.dataset.packPick); return packRenderSlots(); }
+      const s = e.target.closest("[data-pack-slot]"); if (s) { packUI.sel.splice(parseInt(s.dataset.packSlot, 10), 1); return packRenderSlots(); }
+      if (e.target.closest("#packGo") && packUI.sel.length === 3) { addPack(packUI.sel.slice()); ov.hidden = true; document.body.style.overflow = ""; showPackAdded(); }
+    });
+    ov.querySelector("#packSearch").addEventListener("input", e => { packUI.q = e.target.value; packRenderList(); });
+    packUI.ov = ov; return ov;
+  }
+  function packRenderSlots() {
+    const ov = packEnsureOv();
+    ov.querySelector("#packSlots").innerHTML = [0, 1, 2].map(i => { const p = packUI.sel[i] ? findAnyProduct(packUI.sel[i]) : null;
+      return p ? `<button type="button" class="pack-slot full" data-pack-slot="${i}"><img src="${p.image || ""}" alt=""><span>${esc(p.name)}<br><b>${money(packUnitPrice(p))}</b> ✕</span></button>`
+               : `<div class="pack-slot">Perfume ${i + 1}</div>`; }).join("");
+    const total = packUI.sel.reduce((t, id) => { const p = findAnyProduct(id); return t + (p ? packUnitPrice(p) : 0); }, 0);
+    const go = ov.querySelector("#packGo"); go.disabled = packUI.sel.length !== 3;
+    go.textContent = packUI.sel.length === 3 ? `Agregar pack · ${money(total)}` : `Elige ${3 - packUI.sel.length} más`;
+  }
+  function packRenderList() {
+    const ov = packEnsureOv(), q = normalize(packUI.q || "");
+    const list = packPool().filter(p => (packUI.cat === "Todas" || p.category === packUI.cat) && (!q || normalize(`${p.name} ${p.brand || ""} ${p.ref || ""}`).includes(q))).slice(0, 120);
+    ov.querySelector("#packList").innerHTML = list.length ? list.map(p => `<button type="button" class="pack-opt" data-pack-pick="${p.id}"><img src="${p.image || ""}" alt="" loading="lazy"><span>${esc(p.name)}</span><b>${money(packUnitPrice(p))}</b></button>`).join("")
+      : `<p style="grid-column:1/-1;color:#666">No encontramos perfumes con esa búsqueda.</p>`;
+  }
+  function packOpen(pre) {
+    if (!packsOn()) return;
+    const ov = packEnsureOv(); packUI.sel = (pre || []).slice(0, 3); packUI.q = ""; ov.querySelector("#packSearch").value = "";
+    packRenderSlots(); packRenderList(); ov.hidden = false; document.body.style.overflow = "hidden";
+  }
+  let packPaintTries = 0;
+  function packPaintWhenReady() { if (PRODUCTS.length || packPaintTries > 40) { paintPackCta(); return; } packPaintTries++; setTimeout(packPaintWhenReady, 500); }
+  window.addEventListener("load", () => { if (/arma-tu-pack|pack/i.test(location.hash)) setTimeout(() => packOpen([]), 1500); });
 
   /* ---------------------------------------------------------------
      Favoritos (localStorage)
@@ -1401,14 +1584,14 @@
       return;
     }
 
-    if (cartOutIds().length) {
+    if (cartOutIds().length || packsOutCount()) {
       el.checkoutError.textContent = "Hay perfumes agotados en tu carrito. Ciérralo y cámbialos por otros (botón «Cambiar por otro») o quítalos.";
       el.checkoutError.hidden = false;
       return;
     }
     const cart = loadCart();
     const entries = Object.entries(cart);
-    if (!entries.length) {
+    if (!entries.length && !loadPacks().length) {
       el.checkoutError.textContent = "Tu carrito está vacío.";
       el.checkoutError.hidden = false;
       return;
@@ -1438,8 +1621,14 @@
       return { id: p.id, name: p.name, qty, price };
     }).filter(Boolean);
 
-    const subtotal = items.reduce((sum, i) => sum + i.qty * i.price, 0);
-    const total = subtotal;                                      // la base aplica el descuento del código (si hay)
+    const itemsSum = items.reduce((sum, i) => sum + i.qty * i.price, 0);
+    const packs = loadPacks();
+    const ph = packProduct();
+    if (packs.length && !ph) { el.checkoutError.textContent = "Los packs de 3 no están disponibles en este momento. Quítalos del carrito."; el.checkoutError.hidden = false; el.submitOrderBtn.disabled = false; setSubmitLabel(); return; }
+    const phQty = packs.reduce((s, pk) => s + pk.qty, 0);
+    const orderItems = phQty ? [...items, { id: ph.id, name: ph.name, qty: phQty, price: pBase(ph) }] : items;
+    const subtotal = itemsSum + packsTotal();                       // lo que de verdad paga (antes del código)
+    const total = itemsSum + (phQty ? phQty * pBase(ph) : 0);        // lo que revisa la validación; la base aplica packs y código
     if (appliedCoupon && typeof bfInfo === "function" && bfInfo(siteSettings)) appliedCoupon = null;   // no se combina con Black Friday
     const descuento = couponDiscount(subtotal);
     const totalFinal = Math.max(0, Math.round((subtotal - descuento) * 100) / 100);
@@ -1469,7 +1658,7 @@
       hide_from_feed: !!el.custHideName.checked,
       exchange_rate: exchangeRate(),
       total_bs: el.custPayment.value === "Pago móvil" ? Math.round(total * exchangeRate() * 100) / 100 : 0,
-      items,
+      items: orderItems,
       subtotal,
       discount: 0,
       total,
@@ -1479,6 +1668,7 @@
       advisor_phone: chosenAdvisor ? chosenAdvisor.phone : "",
     };
     if (appliedCoupon) order.coupon_code = appliedCoupon.code;
+    if (packs.length) order.packs = packs.map(pk => ({ ids: pk.ids.map(Number), qty: pk.qty }));
     { const notes = [boxOrderNote(cart), boxSubsNote(cart)].filter(Boolean).join("\n"); if (notes) order.note = notes; }
 
     try {
@@ -1489,6 +1679,7 @@
       if (chosenAdvisor) lines.push(`Asesora: *${chosenAdvisor.name}*`);
       lines.push("");
       items.forEach(i => lines.push(`• ${i.qty}x ${i.name} — ${money(i.price)} c/u`));
+      packs.forEach((pk, n) => lines.push(`🎁 Pack detal ${n + 1} (x${pk.qty}): ${packItems(pk).map(p => p ? p.name : "?").join(" + ")} — ${money(packPrice(pk))} c/u`));
       lines.push("");
       if (descuento > 0) {
         lines.push(`Subtotal: ${money(subtotal)}`);
@@ -1519,6 +1710,7 @@
       }
 
       saveCart({});
+      savePacks([]);
       appliedCoupon = null;
       updateCartBadge();
       el.checkoutForm.hidden = true;
@@ -1530,6 +1722,7 @@
       if (err && err.code === "PM001") {
         const codigo = err.message, detalle = err.details, siPago = " Si ya hiciste el pago, escríbele a tu asesora por WhatsApp con tu comprobante.";
         if (codigo === "pedido_minimo") msg = `Tu pedido no llega al mínimo de ${WHOLESALE_MIN_TOTAL} perfumes${detalle ? ` (te faltan ${detalle})` : ""}. Cierra esta ventana, agrega los que faltan en el carrito y vuelve a intentarlo.`;
+        else if (codigo === "pack_invalido") msg = detalle === "apagado" ? "Los packs de 3 ya no están disponibles. Quita los packs del carrito y vuelve a intentarlo." : "Hay un problema con uno de tus packs de 3. Quítalo del carrito, ármalo de nuevo y vuelve a intentarlo.";
         else if (codigo === "cupon_invalido") { msg = (COUPON_MSGS[detalle] || "El código de descuento no es válido.") + " Quita el código o usa otro, y vuelve a enviar el pedido."; appliedCoupon = null; try { couponPaint(); couponShow(COUPON_MSGS[detalle] || COUPON_MSGS.no_existe, false); } catch (e2) {} }
         else if (codigo === "producto_no_disponible") { msg = `Uno de los productos${detalle ? ` («${detalle}»)` : ""} se agotó mientras hacías tu pedido. Cierra esta ventana, revisa tu carrito y vuelve a intentarlo.` + siPago; refrescarCatalogo(); }
         else { msg = "Hay un problema con los productos de tu pedido. Cierra esta ventana, revisa tu carrito y vuelve a intentarlo." + siPago; refrescarCatalogo(); }
@@ -1569,7 +1762,9 @@
     const end = until ? Date.parse(until + "T23:59:59.999-04:00") : Infinity;           // fin del último día
     const now = Date.now();
     if (now > end) return null;
-    return { phase: now < start ? "upcoming" : "active", min, start, until };
+    const label = String(s.bf_label || "BLACK FRIDAY").trim().toUpperCase() || "BLACK FRIDAY";
+    const xmas = /NAVID|CHRISTMAS|DICIEMBRE|FIN DE A/.test(label);
+    return { phase: now < start ? "upcoming" : "active", min, start, until, label, xmas, emoji: xmas ? "🎄" : "🖤" };
   }
   function bfInfo(s) { const f = bfPhase(s); return f && f.phase === "active" ? f : null; }   // solo cuando ya está activa
 
@@ -1581,6 +1776,10 @@
     .bf-banner.on strong:first-of-type{ color:#fff; background:#D4A833; color:#111; padding:2px 8px; border-radius:6px; }
     .bf-pill{ display:inline-block; margin-left:10px; background:rgba(212,168,51,.18); border:1px solid #D4A833; border-radius:999px; padding:2px 12px; font-weight:800; letter-spacing:.03em; white-space:nowrap; color:#F2CF6B; font-variant-numeric:tabular-nums; }
     @media (max-width:600px){ .bf-banner{ font-size:12.5px; padding:9px 10px; } .bf-pill{ margin:5px 0 0; font-size:12px; } }
+    .bf-banner.xmas{ background:linear-gradient(90deg,#4A0B10,#8E1B22 50%,#4A0B10); border-bottom:2px solid #D4A833; }
+    .bf-banner.xmas strong{ color:#FFE08A; }
+    .bf-banner.xmas.on strong:first-of-type{ background:linear-gradient(180deg,#F1D27A,#C9A13B); color:#3A0A0D; }
+    .bf-banner.xmas .bf-pill{ background:rgba(255,224,138,.14); border-color:#E7C76A; color:#FFE08A; }
     `;
     document.head.appendChild(st);
   })();
@@ -1614,13 +1813,14 @@
       const h = document.querySelector("header.site-header");
       if (h && h.parentNode) h.parentNode.insertBefore(b, h.nextSibling); else document.body.insertBefore(b, document.body.firstChild);
     }
+    const lbl = esc(f.label), th = f.xmas ? " xmas" : "";
     if (f.phase === "upcoming") {
-      b.className = "bf-banner soon";
-      b.innerHTML = `🖤 <strong>BLACK FRIDAY</strong> empieza en <span class="bf-pill">⏳ <span id="bfCount">${bfCountdownText(f.start - Date.now())}</span></span> · compra mínima desde <strong>${f.min} pzas</strong>`;
+      b.className = "bf-banner soon" + th;
+      b.innerHTML = `${f.emoji} <strong>${lbl}</strong> empieza en <span class="bf-pill">⏳ <span id="bfCount">${bfCountdownText(f.start - Date.now())}</span></span> · compra desde <strong>${f.min} pzas</strong>`;
     } else {
-      b.className = "bf-banner on";
+      b.className = "bf-banner on" + th;
       const dia = bfDiaFin(f.until);
-      b.innerHTML = `<strong>BLACK FRIDAY ON</strong> 🖤 compra mínima desde <strong>${f.min} pzas</strong>${dia ? ` <span class="bf-pill">⏰ Solo hasta el ${dia}</span>` : ""}`;
+      b.innerHTML = `<strong>${lbl}</strong> ${f.emoji} DESDE <strong>${f.min} PZAS</strong>${dia ? ` <span class="bf-pill">⏰ Solo hasta el ${dia}</span>` : ""}`;
     }
   }
   function bfTick() {
@@ -1635,6 +1835,7 @@
     bfShownPhase = ph0 ? ph0.phase : null;
     bfApplyMin();
     paintBfBanner();
+    packPaintTries = 0; packPaintWhenReady();
     if (!bfTimer) bfTimer = setInterval(bfTick, 1000);
     if (!bf && settings.eyebrow_text) el.eyebrowText.textContent = settings.eyebrow_text;
     if (settings.hero_title) el.heroTitle.innerHTML = settings.hero_title;
@@ -1675,7 +1876,7 @@
     try { localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ t: Date.now(), products, banners, hide })); } catch (e) {}
   }
   // ¿Se ocultan los agotados? (interruptor de Ajustes en el admin; por defecto, sí)
-  const visibleCatalog = (all, hide) => (hide ? all.filter(isEffectivelyAvailable) : all);
+  const visibleCatalog = (all, hide) => (hide ? all.filter(isEffectivelyAvailable) : all).filter(p => !p.special);   // el producto técnico de los packs no se muestra
   const hideSoldOutNow = () => !(siteSettings && siteSettings.hide_soldout === false);
   // Solo se quitan del carrito los productos que YA NO EXISTEN. Los agotados se conservan marcados
   // en el carrito para que el cliente los cambie por otro (antes se borraban en silencio).
