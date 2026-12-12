@@ -821,7 +821,13 @@
   }
   let packPaintTries = 0;
   function packPaintWhenReady() { if (PRODUCTS.length || packPaintTries > 40) { paintPackCta(); return; } packPaintTries++; setTimeout(packPaintWhenReady, 500); }
-  window.addEventListener("load", () => { if (/arma-tu-pack|pack/i.test(location.hash)) setTimeout(() => packOpen([]), 1500); });
+  // Link directo para redes/WhatsApp: tutienda.com/#arma-tu-pack abre el armador (espera a que cargue la tienda)
+  function packOpenFromLink(tries) {
+    if (packsOn() && packPool().length) { setTimeout(() => packOpen([]), 300); return; }
+    if (tries < 60) setTimeout(() => packOpenFromLink(tries + 1), 500);
+  }
+  window.addEventListener("load", () => { if (/arma-tu-pack|armar-pack|#pack/i.test(location.hash)) packOpenFromLink(0); });
+  window.addEventListener("hashchange", () => { if (/arma-tu-pack|armar-pack|#pack/i.test(location.hash)) packOpenFromLink(0); });
 
   /* ---------------------------------------------------------------
      Favoritos (localStorage)
