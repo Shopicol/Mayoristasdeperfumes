@@ -1695,6 +1695,9 @@
     document.getElementById("settingsBfMin").value = settings.bf_min_qty || 6;
     document.getElementById("settingsBfFrom").value = settings.bf_from || "";
     document.getElementById("settingsBfUntil").value = settings.bf_until || "";
+    { const x = document.getElementById("settingsBfLabel"); if (x) x.value = settings.bf_label && settings.bf_label !== "BLACK FRIDAY" ? settings.bf_label : (settings.bf_label || ""); }
+    { const x = document.getElementById("settingsPackOn"); if (x) x.checked = settings.pack3_enabled === true; }
+    { const x = document.getElementById("settingsPackPct"); if (x) x.value = settings.pack3_markup != null ? settings.pack3_markup : 20; }
   }
 
   /* ---------- Horario de atención ---------- */
@@ -1768,6 +1771,9 @@
       bf_min_qty: bfMin,
       bf_from: bfFrom,
       bf_until: bfUntil,
+      bf_label: ((document.getElementById("settingsBfLabel") || {}).value || "").trim().toUpperCase() || "BLACK FRIDAY",
+      pack3_enabled: !!(document.getElementById("settingsPackOn") || {}).checked,
+      pack3_markup: Math.max(0, Math.min(300, parseFloat((document.getElementById("settingsPackPct") || {}).value) || 0)),
     };
     const { error } = await supabaseClient.from("site_settings").upsert(payload);
     el.saveSettingsBtn.disabled = false;
